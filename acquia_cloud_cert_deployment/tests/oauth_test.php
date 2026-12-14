@@ -80,6 +80,9 @@ $tests['OAuth form encoding, scope, and bearer deployment without HMAC'] =
     function () use ($environment, $collection, $notification, $credentials, $bearer, $empty,
         $accepted, $completed, $installed, $files) {
     $requests = [];
+    $label = 'letsencrypt_drupal_2026-12-14T09:00:06+00:00';
+    $pipelineInventory = new Response(200, [], json_encode(['_embedded' => ['items' => [['id' => 42, 'label' => $label]]]]));
+    $active = new Response(200, [], json_encode(['id' => 42, 'label' => $label, 'flags' => ['active' => true]]));
     $scope = 'organization:00000000-0000-4000-8000-000000000002';
     $mock = new MockHandler([
         function ($request, $options) use (&$requests, $credentials, $scope, $bearer) {
@@ -92,7 +95,7 @@ $tests['OAuth form encoding, scope, and bearer deployment without HMAC'] =
             return new Response(200, [], json_encode(['access_token' => $bearer, 'token_type' => 'Bearer']));
         },
     ]);
-    foreach ([$empty, $accepted, $completed, $installed, $accepted, $completed] as $response) {
+    foreach ([$empty, $accepted, $completed, $pipelineInventory, $accepted, $completed, $active, $pipelineInventory] as $response) {
         $mock->append(function ($request) use (&$requests, $response, $bearer) {
             $requests[] = $request;
             oauth_assert($request->getHeaderLine('Authorization') === 'Bearer ' . $bearer, 'Bearer authorization missing.');
@@ -101,7 +104,7 @@ $tests['OAuth form encoding, scope, and bearer deployment without HMAC'] =
         });
     }
     $api = new AcquiaCloudApi($credentials + ['scope' => $scope], $mock);
-    deploy_certificate($api, $environment, $files, 'approved', true);
+    deploy_certificate($api, $environment, $files, $label, true);
     $sequence = array_map(function ($request) {
         return $request->getMethod() . ' ' . (string) $request->getUri();
     }, $requests);
@@ -109,9 +112,10 @@ $tests['OAuth form encoding, scope, and bearer deployment without HMAC'] =
         'POST https://accounts.acquia.com/api/auth/oauth/token',
         'GET ' . $collection, 'POST ' . $collection, 'GET ' . $notification,
         'GET ' . $collection, 'POST ' . $collection . '/42/actions/activate', 'GET ' . $notification,
+        'GET ' . $collection . '/42', 'GET ' . $collection,
     ], 'Unexpected deployment request order.');
     parse_str((string) $requests[2]->getBody(), $payload);
-    oauth_assert($payload === $files + ['label' => 'approved'], 'Upload payload changed.');
+    oauth_assert($payload === $files + ['label' => $label], 'Upload payload changed.');
 };
 
 $tests['upload-only mode waits for installation and never activates'] =

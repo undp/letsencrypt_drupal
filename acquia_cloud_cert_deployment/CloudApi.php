@@ -11,7 +11,7 @@ use GuzzleHttp\Psr7\UriResolver;
 use Psr\Http\Message\ResponseInterface;
 
 /**
- * Uses fixed TLS endpoints, bounded GET retries, and no automatic POST retries.
+ * Uses fixed TLS endpoints, bounded GET retries, and no automatic write retries.
  */
 final class AcquiaCloudApi
 {
@@ -119,15 +119,15 @@ final class AcquiaCloudApi
     }
 
     /**
-     * @param string $method GET or POST.
+     * @param string $method GET, POST or DELETE.
      * @param string $url Fixed-origin API URL.
      * @param array $options Form body, if applicable.
-     * @return ResponseInterface Refreshes expiring tokens before requests, never replays POST.
+     * @return ResponseInterface Refreshes expiring tokens before requests, never replays writes.
      */
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
         $uri = new Uri($url);
-        if (!in_array($method, ['GET', 'POST'], true) || $uri->getScheme() !== 'https' ||
+        if (!in_array($method, ['GET', 'POST', 'DELETE'], true) || $uri->getScheme() !== 'https' ||
             $uri->getHost() !== 'cloud.acquia.com' || $uri->getPort() !== null ||
             $uri->getUserInfo() !== '' || $uri->getFragment() !== '' ||
             strpos($uri->getPath(), '/api/') !== 0) {
@@ -244,7 +244,7 @@ final class AcquiaCloudApi
      * @param string $method HTTP method.
      * @param string $url Internally validated destination.
      * @param array $options Request options.
-     * @return ResponseInterface Bounded GET retries; POST outcomes are never retried.
+     * @return ResponseInterface Bounded GET retries; write outcomes are never retried.
      */
     private function send(string $method, string $url, array $options): ResponseInterface
     {
@@ -253,7 +253,7 @@ final class AcquiaCloudApi
                 $response = $this->client->request($method, $url, $options);
             } catch (GuzzleException $error) {
                 if ($method !== 'GET' || $attempt === 3) {
-                    throw new RuntimeException('Transport failure. POST outcomes must be reconciled before retry.');
+                    throw new RuntimeException('Transport failure. POST/DELETE outcomes must be reconciled before retry.');
                 }
                 fwrite(STDERR, "Transient GET transport failure; retrying.\n");
                 sleep($attempt);
@@ -272,7 +272,7 @@ final class AcquiaCloudApi
                 $id = $this->redact($response->getHeaderLine('X-Request-ID'));
                 $id = preg_replace('/[^A-Za-z0-9, _-]/', '', substr($id, 0, 200));
                 throw new RuntimeException('Acquia HTTP ' . $status . ($id !== '' ? ' (request ID: ' . $id . ')' : '') .
-                    '. No redirect followed or POST retried; reconcile failed POSTs before retry.');
+                    '. No redirect followed or write retried; reconcile failed writes before retry.');
             }
             return $response;
         }

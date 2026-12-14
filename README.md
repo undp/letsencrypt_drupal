@@ -27,6 +27,9 @@ Wrapper script for https://github.com/dehydrated-io/dehydrated opinionated towar
   * (Altering the list of domains in project repository results in generating new certificate.)
   * Upload new certificate to Acquia.
   * Activate the certificate.
+  * After activation is confirmed, deactivate older certificates with the same
+    timestamped pipeline label prefix, confirm they are inactive, and remove them.
+    Certificates with unrelated labels are not changed.
   * Post the results to Slack/Teams
 
 ## Shell line endings
