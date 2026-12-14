@@ -97,7 +97,8 @@ main() {
 
   echo "EXECUTING: ${CURRENT_DIR}/dehydrated/dehydrated --config ${FILE_BASECONFIG} --cron --accept-terms"
   DEHYDRATED_RESULT=$(${CURRENT_DIR}/dehydrated/dehydrated --config ${FILE_BASECONFIG} --cron --accept-terms 2>&1)
-  if [ $? -eq 0 ]
+  local DEHYDRATED_STATUS=$?
+  if [ "$DEHYDRATED_STATUS" -eq 0 ]
   then
     # Send result to slack.
     slackpost "${PROJECT_ROOT}" "good" "SSL bot ${DRUSH_ALIAS}" "SSL Dehydrated script success. \`\`\`${DEHYDRATED_RESULT}\`\`\`"
@@ -107,6 +108,7 @@ main() {
   fi
   # Output for logging.
   echo "${DEHYDRATED_RESULT}"
+  return "$DEHYDRATED_STATUS"
 }
 
 self_update

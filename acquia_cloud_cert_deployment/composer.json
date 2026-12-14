@@ -2,8 +2,9 @@
     "name": "undp/acquia_cloud_cert_deployment",
     "type": "project",
     "require": {
-        "nategood/commando": "*",
-        "acquia/http-hmac-php": "^6.1.1",
+        "php": "^8.1",
+        "ext-json": "*",
+        "ext-openssl": "*",
         "guzzlehttp/guzzle": "^7.9.2"
     }
 }

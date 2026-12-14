@@ -1,210 +1,159 @@
 #!/usr/bin/env php
 <?php
 
-require_once 'vendor/autoload.php';
+/**
+ * Uploads and optionally activates an existing certificate using Acquia OAuth.
+ * CLI positional arguments and --activate/--label-prefix remain compatible.
+ */
 
-use Acquia\Hmac\Guzzle\HmacAuthMiddleware;
-use Acquia\Hmac\Key;
-use GuzzleHttp\Client;
-use GuzzleHttp\HandlerStack;
-use Commando\Command;
-use GuzzleHttp\Exception\ClientException;
+require_once __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/CloudApi.php';
 
-$cmd = new Commando\Command();
-
-// Define script arguments
-
-$cmd->option()
-  ->require()
-  ->referredToAs('Environment ID')
-  ->describedAs('Environment ID. Can be found in the link to environment on application page.');
-
-$cmd->option()
-  ->require()
-  ->describedAs('Private keyfile path')
-  ->referredToAs('KEYFILE')
-  ->expectsFile();
-
-$cmd->option()
-  ->require()
-  ->describedAs('Full certificate chain path')
-  ->referredToAs('FULLCHAINFILE')
-  ->expectsFile();
-
-$cmd->option()
-  ->require()
-  ->describedAs('Intermediate certificates path')
-  ->referredToAs('CHAINFILE')
-  ->expectsFile();
-
-$cmd->option()
-  ->require()
-  ->referredToAs('Timestamp')
-  ->describedAs('Timestamp of sitemap creation');
-
-$cmd->option("a")
-  ->aka('activate')
-  ->describedAs('Activate the deployed certificate.')
-  ->boolean();
-
-$cmd->option("p")
-  ->aka('label-prefix')
-  ->describedAs('Optionally specify a label prefix. Defaults to \'cert\'');
-
-list($environment_id, $keyfile_path, $full_certificate_chain_path, $intermediate_certificates, $timestamp) = $cmd;
-
-// Format timestamp as ISO 8601 date
-$timestamp_formatted = gmdate('c', $timestamp);
-
-$secrets = extract_secrets($cmd);
-
-// Create the HTTP HMAC key.
-$key = new Key($secrets['token'], $secrets['secret']);
-
-// Optionally, you can provide additional headers when generating the signature.
-// The header keys need to be provided to the middleware below.
-$headers = [];
-
-// Specify the API's realm.
-// Consult the API documentation for this value.
-$realm = 'Acquia';
-
-// Create a Guzzle middleware to handle authentication during all requests.
-// Provide your key, realm and the names of any additional custom headers.
-$middleware = new HmacAuthMiddleware($key, $realm, array_keys($headers));
-
-// Register the middleware.
-$stack = HandlerStack::create();
-$stack->push($middleware);
-
-// Create a client.
-$client = new Client([
-  'handler' => $stack,
-]);
-
-$base_url = 'https://cloud.acquia.com/api/';
-// Create label beforehand, so it can be used at multiple places.
-if ($label_prefix = $cmd['label-prefix']) {
-  $label = "{$label_prefix}_{$timestamp_formatted}";
-} else {
-  $label = "cert_{$timestamp_formatted}";
+/**
+ * @param string $path Existing certificate or private-key file.
+ * @return string Nonempty contents; file errors fail explicitly.
+ */
+function deployment_read_file(string $path): string
+{
+    if (!is_file($path) || !is_readable($path)) {
+        throw new RuntimeException('Certificate input file is missing or unreadable.');
+    }
+    $contents = file_get_contents($path);
+    if ($contents === false || $contents === '') {
+        throw new RuntimeException('Certificate input file is empty or could not be read.');
+    }
+    return $contents;
 }
 
-// Request.
-try {
-
-  $api_method = "environments/{$environment_id}/ssl/certificates";
-  $response = $client->request('POST', $base_url . $api_method, [
-    'form_params' => [
-      'certificate' => file_get_contents($full_certificate_chain_path),
-      'private_key' => file_get_contents($keyfile_path),
-      'ca_certificates' => file_get_contents($intermediate_certificates),
-      'label' => $label,
-    ],
-  ]);
-} catch (ClientException $e) {
-  print $e->getMessage();
-  print_response_message($e->getResponse(), $cmd);
-}
-
-print_response_message($response->getBody(), $cmd);
-
-if ($response->getStatusCode() == 202 && $cmd['activate']) {
-  // Get all  certificates
-  $certificates = get_deployed_certificates($environment_id, $client, $base_url, $cmd);
-  // Activate it
-  // Loop through the certificates, get ID of the one which has the same Label as the current one
-  if (is_array($certificates)) {
-    foreach ($certificates as $cert_id => $cert_label) {
-      // $label is the label of currently deployed certificate
-      if ($label === $cert_label) {
-        // Request.
-        try {
-          $api_method = "environments/{$environment_id}/ssl/certificates/{$cert_id}/actions/activate";
-          $response = $client->request('POST', $base_url . $api_method, []);
-        } catch (ClientException $e) {
-          print $e->getMessage();
-          print_response_message($e->getResponse(), $cmd);
+/**
+ * @param AcquiaCloudApi $api Authenticated on demand using secrets-file credentials.
+ * @param string $environment Exact target environment ID.
+ * @param array $files Nonempty certificate, private_key and ca_certificates PEMs.
+ * @param string $label Unique deployment label.
+ * @param bool $activate Whether to activate after installation completes.
+ * @return void Uploads once, waits for tasks, and throws on any unverified stage.
+ */
+function deploy_certificate(AcquiaCloudApi $api, string $environment, array $files, string $label, bool $activate): void
+{
+    $collection = AcquiaCloudApi::collection($environment);
+    foreach ($api->inventory($environment) as $item) {
+        if ($item['label'] === $label) {
+            throw new RuntimeException('Certificate label already exists; reconcile inventory before retrying deployment.');
         }
-        print_response_message($response->getBody(), $cmd);
-      }
     }
-  }
-}
-
-/**
- * Helper function, which extracts saved secrets from secrets.settings.php file.
- */
-function extract_secrets($cmd)
-{
-  // Load Acquia Cloud secrets file
-  $secrets_file = sprintf('/mnt/files/%s.%s/secrets.settings.php', $_ENV['AH_SITE_GROUP'], $_ENV['AH_SITE_ENVIRONMENT']);
-
-  if (!file_exists($secrets_file)) {
-    $cmd->error(new Exception('The secrets file wasn\'t found. Please read https://docs.acquia.com/resource/secrets/ and create one.'));
-  }
-
-  require $secrets_file;
-
-  if (!isset($acquia_cloud_token, $acquia_cloud_secret)) {
-    $cmd->error(new Exception('The script needs variables $acquia_cloud_token and $acquia_cloud_secret defined in the secrets.settings.php file.'));
-  }
-
-  return [
-    'token' => $acquia_cloud_token,
-    'secret' => $acquia_cloud_secret,
-  ];
-}
-
-/**
- * Helper function, returns array of deployed certificates, keyed by
- * certificate ID.
- *
- * @param $environment_id
- * @param $client
- * @param $base_url
- * @param $cmd
- *
- * @return array
- */
-function get_deployed_certificates($environment_id, $client, $base_url, $cmd)
-{
-  // Request.
-  try {
-    $api_method = "environments/{$environment_id}/ssl/certificates";
-    $response = $client->request('GET', $base_url . $api_method, []);
-  } catch (ClientException $e) {
-    $cmd->error($e->getMessage());
-  }
-
-  if ($deployed_certificates = json_decode($response->getBody(), TRUE)) {
-    $certificates_map = [];
-    foreach ($deployed_certificates['_embedded']['items'] as $item) {
-      $certificates_map[$item['id']] = $item['label'];
+    $result = AcquiaCloudApi::decode($api->request('POST', $collection,
+        ['form_params' => $files + ['label' => $label]]));
+    echo "Certificate upload accepted; waiting for installation.\n";
+    $api->waitForOperation($result);
+    echo "Certificate installation completed.\n";
+    if (!$activate) {
+        return;
     }
-    return $certificates_map;
-  }
+    $matches = array_values(array_filter($api->inventory($environment), function (array $item) use ($label): bool {
+        return $item['label'] === $label;
+    }));
+    if (count($matches) !== 1 || !preg_match('/\A[A-Za-z0-9-]+\z/', (string) $matches[0]['id'])) {
+        throw new RuntimeException('Installed certificate cannot be uniquely identified; activation was not attempted.');
+    }
+    $result = AcquiaCloudApi::decode($api->request('POST',
+        $collection . '/' . rawurlencode((string) $matches[0]['id']) . '/actions/activate'));
+    echo "Certificate activation accepted; waiting for completion.\n";
+    $api->waitForOperation($result);
+    echo "Certificate activation completed. Verify live TLS separately.\n";
 }
 
 /**
- * Prints response from Acquia Cloud API.
- *
- * @param $response_body
- * @param $cmd
+ * @param array $arguments CLI arguments excluding the script name.
+ * @return array Positional values and existing short/long options; rejects unknown input.
  */
-function print_response_message($response_body, $cmd)
+function deployment_options(array $arguments): array
 {
+    $options = ['activate' => false, 'label-prefix' => 'cert', 'arguments' => [], 'help' => false];
+    $positionalOnly = false;
+    while ($arguments !== []) {
+        $argument = array_shift($arguments);
+        if ($positionalOnly) {
+            $options['arguments'][] = $argument;
+        } elseif ($argument === '--') {
+            $positionalOnly = true;
+        } elseif (in_array($argument, ['-h', '--help'], true)) {
+            $options['help'] = true;
+        } elseif (in_array($argument, ['-a', '--activate'], true)) {
+            $options['activate'] = true;
+        } elseif (in_array($argument, ['-p', '--label-prefix'], true)) {
+            $value = array_shift($arguments);
+            if ($value === null || $value === '' || $value[0] === '-') {
+                throw new RuntimeException('Missing label-prefix value.');
+            }
+            $options['label-prefix'] = $value;
+        } elseif (strpos($argument, '--label-prefix=') === 0) {
+            $value = substr($argument, strlen('--label-prefix='));
+            if ($value === '') {
+                throw new RuntimeException('Missing label-prefix value.');
+            }
+            $options['label-prefix'] = $value;
+        } elseif (isset($argument[0]) && $argument[0] === '-') {
+            throw new RuntimeException('Unknown deployment option. Use --help.');
+        } else {
+            $options['arguments'][] = $argument;
+        }
+    }
+    if (!$options['help'] && count($options['arguments']) !== 5) {
+        throw new RuntimeException('Expected ENVIRONMENT KEYFILE FULLCHAINFILE CHAINFILE TIMESTAMP. Use --help.');
+    }
+    return $options;
+}
 
-  try {
-    $response_body = json_decode($response_body, TRUE);
-  } catch (Exception $e) {
-    $cmd->error(new Exception('The response from Acquia Cloud API is not a valid JSON.'));
-    print $response_body . PHP_EOL;
-  }
+/**
+ * @param array $arguments CLI arguments excluding the script name.
+ * @return int CLI exit status. Reads secrets and deploys only after CLI validation.
+ */
+function certificate_deployment_main(array $arguments): int
+{
+    $options = deployment_options($arguments);
+    if ($options['help']) {
+        echo "Usage: php cert_deploy.php ENVIRONMENT KEYFILE FULLCHAINFILE CHAINFILE TIMESTAMP [options]\n";
+        echo "  -a, --activate             Activate after installation completes\n";
+        echo "  -p, --label-prefix PREFIX  Label prefix (default: cert)\n";
+        echo "  -h, --help                 Show help without loading secrets or making requests\n";
+        return 0;
+    }
+    list($environment, $keyfile, $fullchain, $chain, $timestamp) = $options['arguments'];
+    AcquiaCloudApi::collection($environment);
+    $timestamp = filter_var($timestamp, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    if ($timestamp === false) {
+        throw new RuntimeException('Timestamp must be a nonnegative Unix timestamp.');
+    }
+    $prefix = $options['label-prefix'];
+    $files = ['certificate' => deployment_read_file($fullchain),
+        'private_key' => deployment_read_file($keyfile),
+        'ca_certificates' => deployment_read_file($chain)];
+    $certificate = openssl_x509_read($files['certificate']);
+    $privateKey = openssl_pkey_get_private($files['private_key'], '');
+    if ($certificate === false || $privateKey === false || !openssl_x509_check_private_key($certificate, $privateKey)) {
+        throw new RuntimeException('Certificate and unencrypted private key are invalid or do not match.');
+    }
+    $api = new AcquiaCloudApi(AcquiaCloudApi::loadCredentials());
+    deploy_certificate($api, $environment, $files, $prefix . '_' . gmdate('c', $timestamp), $options['activate']);
+    return 0;
+}
 
-  if (array_key_exists('error', $response_body)) {
-    $cmd->error(new Exception($response_body['message']));
-  }
-
-  print $response_body['message'] . PHP_EOL;
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    ini_set('display_errors', '0');
+    ini_set('log_errors', '0');
+    set_error_handler(function ($severity) {
+        if (!(error_reporting() & $severity)) {
+            return false;
+        }
+        throw new ErrorException('PHP runtime warning (details withheld to protect secrets).', 0, $severity);
+    });
+    try {
+        exit(certificate_deployment_main(array_slice($argv, 1)));
+    } catch (RuntimeException $error) {
+        fwrite(STDERR, 'FAIL: ' . $error->getMessage() . PHP_EOL);
+        exit(1);
+    } catch (Throwable $error) {
+        fwrite(STDERR, 'FAIL: ' . get_class($error) . ' (details withheld to protect secrets).' . PHP_EOL);
+        exit(1);
+    }
 }

@@ -74,7 +74,8 @@ deploy_cert() {
       else
         # Run certificate deployment.
         RESULT=$(php $CURRENT_DIR/../acquia_cloud_cert_deployment/cert_deploy.php "${CERT_DEPLOY_ENVIRONMENT_UUID}" "${KEYFILE}" "${FULLCHAINFILE}" "${CHAINFILE}" "${TIMESTAMP}" --activate --label-prefix "letsencrypt_drupal" 2>&1)
-        if [ $? -eq 0 ]
+        local DEPLOY_STATUS=$?
+        if [ "$DEPLOY_STATUS" -eq 0 ]
         then
           # Send successful result to slack.
           slackpost "${PROJECT_ROOT}" "good" "SSL bot ${DRUSH_ALIAS}" "SSL certificate deployment successful. \`\`\`${RESULT}\`\`\`"
@@ -84,6 +85,7 @@ deploy_cert() {
         fi
         # Output for logging.
         echo "${RESULT}"
+        return "$DEPLOY_STATUS"
     fi
 }
 
