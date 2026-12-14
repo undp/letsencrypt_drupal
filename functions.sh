@@ -22,7 +22,10 @@ DRUPAL_VERSION="12"
 # if grep -q -r -i --include bootstrap.inc "define('VERSION', '" ${PROJECT_ROOT}; then DRUPAL_VERSION="7"; fi
 
 # Load all variables provided by the project.
-. ${FILE_CONFIG}
+. "${FILE_CONFIG}" || {
+  printf 'Failed to load project configuration: %s\n' "${FILE_CONFIG}" >&2
+  return 1
+}
 
 #---------------------------------------------------------------------
 acquire_lock_or_exit()

@@ -2,7 +2,10 @@
 
 # Functions.sh adds some useful functions and propagates lots of variables.
 CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-. "${CURRENT_DIR}"/../functions.sh "$PROJECT" "$ENVIRONMENT"
+. "${CURRENT_DIR}"/../functions.sh "$PROJECT" "$ENVIRONMENT" || {
+  printf 'Failed to load renewal helpers; stopping before running hooks.\n' >&2
+  exit 1
+}
 
 #DRUSH_ALIAS=$(<${FILE_DRUSH_ALIAS})
 #DRUPAL_VERSION=$(<${FILE_DRUPAL_VERSION})

@@ -16,7 +16,10 @@ export ENVIRONMENT="$2"
 # Functions.sh adds some useful functions and propagates lots of variables.
 CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 # shellcheck source=functions.sh
-. ${CURRENT_DIR}/functions.sh "$@"
+. "${CURRENT_DIR}/functions.sh" "$@" || {
+  printf 'Failed to load renewal helpers; stopping before self-update or renewal.\n' >&2
+  exit 1
+}
 
 
 ## Based on "Shell script self update using git"

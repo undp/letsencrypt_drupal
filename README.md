@@ -29,6 +29,46 @@ Wrapper script for https://github.com/dehydrated-io/dehydrated opinionated towar
   * Activate the certificate.
   * Post the results to Slack/Teams
 
+## Shell line endings
+
+Shell files must use LF line endings on both developer machines and Acquia.
+The repository's `.gitattributes` enforces this for `*.sh`, including example
+configuration. Copy/deploy files without converting line endings.
+
+### Recovering from CRLF errors on the server
+
+Errors such as `$'\r': command not found` or a path ending in a misplaced
+`baseconfig` indicate Windows CRLF line endings, not OAuth authentication errors.
+Do not rerun renewal while helpers cannot load. Deploy the LF-normalized scripts
+and `.gitattributes`, or repair the affected deployed files during a coordinated
+window. The following Linux commands back up and convert only files containing
+carriage returns; they do not execute renewal:
+
+```bash
+cd /home/undp/letsencrypt_drupal
+(
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+for file in functions.sh letsencrypt_drupal.sh hooks/letsencrypt_drupal_hooks.sh \
+  /var/www/html/undp.01live/letsencrypt_drupal/config_undp.01live.sh \
+  /var/www/html/undp.01live/letsencrypt_drupal/dehydrated/config.sh; do
+  test -r "$file" || { printf 'Missing/unreadable: %s\n' "$file" >&2; exit 1; }
+  if LC_ALL=C grep -q $'\r' "$file"; then
+    cp -p -- "$file" "${file}.before-lf-${stamp}" || exit 1
+    sed -i 's/\r$//' "$file" || exit 1
+  fi
+  bash -n "$file" || exit 1
+done
+printf 'All five shell files passed syntax checks.\n'
+)
+```
+
+Confirm all five files were checked successfully. Adjust environment/config paths
+if different; do not recursively convert directories or modify certificates,
+private keys, or PHP secrets. Syntax checks do not prove configuration validity.
+The wrapper and hooks now stop if helper/config loading returns an error, before
+self-update, renewal or hook operations. Check live TLS separately: the failed
+run's final message is not evidence that a certificate was deployed.
+
 ## Requirements
 
 * Environment where you can run bash script and setup cron.
